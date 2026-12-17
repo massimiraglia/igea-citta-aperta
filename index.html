@@ -110,6 +110,18 @@ function blob(s){const m=new THREE.Mesh(new THREE.PlaneGeometry(s,s),new THREE.M
 // world: tiles rotated so that +X = east, +Z = south (same as the OSM data)
 const world=new THREE.Group();world.rotation.y=Math.PI;scene.add(world);
 let tiles=null,loadErr=false;
+function showErr(t){$('load').style.display='block';$('load').style.maxWidth='88vw';$('load').style.whiteSpace='normal';$('load').innerHTML='';const p=document.createElement('div');p.textContent=t;$('load').append(p);
+  const a=document.createElement('a');a.href='?reset';a.textContent='Inserisci di nuovo la chiave';a.style.cssText='color:#ffd28a;display:inline-block;margin-top:8px;pointer-events:auto';$('load').append(a);$('hud').style.pointerEvents='auto'}
+async function checkKey(k){let r,body='';
+  try{r=await fetch('https://tile.googleapis.com/v1/3dtiles/root.json?key='+encodeURIComponent(k));if(r.ok)return true;body=await r.text()}catch(e){showErr('Non riesco a contattare Google ('+e.message+'). Controlla la connessione o eventuali blocchi del browser.');return false}
+  let msg=body;try{const j=JSON.parse(body);msg=(j.error&&(j.error.message||j.error.status))||body;var reason=JSON.stringify(j.error?.details||'')}catch(e){}
+  let hint='';
+  if(/billing/i.test(body))hint='Il progetto Google non ha la fatturazione attiva: collega un account di fatturazione al progetto.';
+  else if(/referer|referrer/i.test(body))hint='La chiave blocca questo sito: nelle restrizioni dei siti web aggiungi '+location.origin+'/* (oppure togli la restrizione per provare).';
+  else if(/has not been used|is disabled|SERVICE_DISABLED|not enabled/i.test(body))hint='La Map Tiles API non è attiva in questo progetto: attivala in API e servizi → Libreria. Dopo l\'attivazione possono servire alcuni minuti.';
+  else if(/API key not valid|API_KEY_INVALID/i.test(body))hint='La chiave non è valida: ricopiala per intero (di solito inizia con AIza).';
+  else if(/blocked|API_KEY_SERVICE_BLOCKED/i.test(body))hint='La chiave non è abilitata per la Map Tiles API: nelle restrizioni API della chiave seleziona Map Tiles API.';
+  showErr('Google ha risposto con errore '+r.status+'. '+(hint||'')+' Dettaglio: '+String(msg).slice(0,300));return false}
 function startTiles(key){
   tiles=new TilesRenderer();
   tiles.registerPlugin(new GoogleCloudAuthPlugin({apiToken:key,autoRefreshToken:true}));
@@ -122,7 +134,9 @@ function startTiles(key){
   tiles.errorTarget=isTouch?14:8;
   tiles.addEventListener('load-model',({scene:s})=>{s.traverse(o=>{if(o.isMesh){o.geometry.computeBoundsTree();if(o.material){o.material.fog=true}}})});
   tiles.addEventListener('dispose-model',({scene:s})=>{s.traverse(o=>{if(o.isMesh&&o.geometry.boundsTree)o.geometry.disposeBoundsTree()})});
-  tiles.addEventListener('load-error',e=>{if(!loadErr){loadErr=true;$('load').style.display='block';$('load').textContent='Errore nel caricare il 3D Google: controlla la chiave e che la Map Tiles API sia attiva. Apri la pagina con ?reset per reinserirla.'}console.warn('tiles error',e)});
+  let errs=0;tiles.addEventListener('load-error',e=>{errs++;console.warn('tiles error',e.url,e.error);
+    // a few failing tiles are normal; only report when nothing at all is showing
+    if(!loadErr&&tiles.visibleTiles.size===0&&errs>2){loadErr=true;showErr('Il 3D Google non si carica: '+(e.error?.message||'errore sconosciuto'))}});
   tiles.setCamera(camera);tiles.setResolutionFromRenderer(camera,renderer);
   world.add(tiles.group);
 }
@@ -279,7 +293,8 @@ addEventListener('resize',()=>{renderer.setSize(innerWidth,innerHeight);camera.a
 function loop(){requestAnimationFrame(loop);const dt=Math.min(.05,clock.getDelta());update(dt);camera.updateMatrixWorld();if(tiles)tiles.update();renderer.render(scene,camera)}
 $('go').addEventListener('click',()=>{const k=$('key').value.trim();if(k.length<20){$('msg').textContent='Inserisci la tua chiave API Google (inizia di solito con "AIza").';return}
   try{localStorage.setItem(KEY,k)}catch(e){}
-  $('intro').style.display='none';$('hud').style.display='block';startTiles(k);clock.getDelta();loop();
+  $('intro').style.display='none';$('hud').style.display='block';$('load').textContent='Controllo la chiave con Google…';
+  checkKey(k).then(ok=>{if(ok){$('load').textContent='Carico il 3D del quartiere…';startTiles(k)}});clock.getDelta();loop();
   if(!isTouch){try{const r=cv.requestPointerLock();r&&r.catch&&r.catch(()=>{})}catch(e){}}});
 $('key').addEventListener('keydown',e=>{if(e.key==='Enter')$('go').click()});
 window.__g={P,cars,get tiles(){return tiles}};
