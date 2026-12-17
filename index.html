@@ -124,6 +124,11 @@ async function checkKey(k){let r,body='';const ion=!/^AIza/.test(k);
   else if(/blocked|API_KEY_SERVICE_BLOCKED/i.test(body))hint='La chiave non è abilitata per la Map Tiles API: nelle restrizioni API della chiave seleziona Map Tiles API.';
   showErr('Google ha risposto con errore '+r.status+'. '+(hint||'')+' Dettaglio: '+String(msg).slice(0,300));return false}
 function startTiles(key){
+  if(key==='test-ground'){// offline test mode: a bumpy plane instead of the real city
+    const g=new THREE.PlaneGeometry(3000,3000,150,150);g.rotateX(-Math.PI/2);const p=g.attributes.position;for(let i=0;i<p.count;i++)p.setY(i,120+Math.sin(p.getX(i)/60)*6+Math.cos(p.getZ(i)/45)*4);g.computeVertexNormals();g.computeBoundsTree();
+    const grp=new THREE.Group();grp.add(new THREE.Mesh(g,new THREE.MeshStandardMaterial({color:'#8a8f7a'})));scene.add(grp);
+    tiles={group:grp,loadProgress:1,update(){},getAttributions(){return[]},setResolutionFromRenderer(){},visibleTiles:new Set([1])};return}
+
   tiles=new TilesRenderer();
   if(/^AIza/.test(key))tiles.registerPlugin(new GoogleCloudAuthPlugin({apiToken:key,autoRefreshToken:true}));
   else tiles.registerPlugin(new CesiumIonAuthPlugin({apiToken:key,assetId:'2275207',autoRefreshToken:true}));
@@ -134,7 +139,7 @@ function startTiles(key){
   tiles.registerPlugin(new UnloadTilesPlugin());
   tiles.registerPlugin(new ReorientationPlugin({lat:LAT0*Math.PI/180,lon:LON0*Math.PI/180,height:0,recenter:true}));
   tiles.errorTarget=isTouch?14:8;
-  tiles.addEventListener('load-model',({scene:s})=>{s.traverse(o=>{if(o.isMesh){o.geometry.computeBoundsTree();if(o.material){o.material.fog=true}}})});
+  tiles.addEventListener('load-model',({scene:s})=>{s.traverse(o=>{if(o.isMesh){o.geometry.computeBoundsTree();if(o.material){o.material.fog=true;o.material.toneMapped=false}}})});
   tiles.addEventListener('dispose-model',({scene:s})=>{s.traverse(o=>{if(o.isMesh&&o.geometry.boundsTree)o.geometry.disposeBoundsTree()})});
   let errs=0;tiles.addEventListener('load-error',e=>{errs++;console.warn('tiles error',e.url,e.error);
     // a few failing tiles are normal; only report when nothing at all is showing
@@ -147,7 +152,57 @@ function startTiles(key){
 const ray=new THREE.Raycaster();ray.firstHitOnly=true;
 const V=(x,y,z)=>new THREE.Vector3(x,y,z),DOWN=V(0,-1,0);
 function cast(o,d,far){if(!tiles)return null;ray.set(o,d);ray.near=0;ray.far=far;const h=ray.intersectObject(tiles.group,true);return h[0]||null}
-function groundAt(x,y,z,up=1.2){const h=cast(V(x,y+up,z),DOWN,up+60);return h?h.point.y:null}
+// ---------- clean road overlay draped on the real terrain (built at runtime, nothing stored) ----------
+const overlay=new THREE.Group();scene.add(overlay);
+function mkTex(w,h,draw){const c=document.createElement('canvas');c.width=w;c.height=h;draw(c.getContext('2d'),w,h);const t=new THREE.CanvasTexture(c);t.colorSpace=THREE.SRGBColorSpace;t.wrapS=t.wrapT=THREE.RepeatWrapping;t.anisotropy=renderer.capabilities.getMaxAnisotropy();return t}
+let seed=7;const rnd=()=>(seed=(seed*16807)%2147483647)/2147483647;
+const asphalt=mkTex(256,256,(g,w,h)=>{g.fillStyle='#4d4d4f';g.fillRect(0,0,w,h);for(let i=0;i<16000;i++){const v=(rnd()-.5)*.25;g.fillStyle=v>0?`rgba(255,255,255,${v})`:`rgba(0,0,0,${-v})`;g.fillRect(rnd()*w,rnd()*h,2,2)}
+  for(let i=0;i<5;i++){g.strokeStyle='rgba(15,15,15,.25)';g.lineWidth=1.2;g.beginPath();g.moveTo(rnd()*w,rnd()*h);g.bezierCurveTo(rnd()*w,rnd()*h,rnd()*w,rnd()*h,rnd()*w,rnd()*h);g.stroke()}});
+// road texture across width: u 0..1 = edge to edge; white edge lines + dashed centre baked in
+const roadTex=mkTex(256,256,(g,w,h)=>{g.drawImage(asphalt.image,0,0);g.fillStyle='rgba(240,238,228,.9)';g.fillRect(6,0,4,h);g.fillRect(w-10,0,4,h);g.fillRect(w/2-2,0,4,h*.45)});
+const roadMat=new THREE.MeshStandardMaterial({map:roadTex,roughness:.9,polygonOffset:true,polygonOffsetFactor:-4,polygonOffsetUnits:-4});
+const laneMat=new THREE.MeshStandardMaterial({map:asphalt,roughness:.9,polygonOffset:true,polygonOffsetFactor:-4,polygonOffsetUnits:-4});
+const CELL=120;const cells=new Map();let roadsReady=false;
+function prepRoads(){if(roadsReady||!D)return;roadsReady=true;
+  for(const [kind,w,ni,a] of D.roads){if(kind!==1||w<4)continue;const pts=[];for(let i=0;i<a.length;i+=2)pts.push([a[i],a[i+1]]);
+    // resample every 3 m
+    const rs=[];for(let i=0;i<pts.length-1;i++){const A=pts[i],Bq=pts[i+1],L=Math.hypot(Bq[0]-A[0],Bq[1]-A[1]);const n=Math.max(1,Math.ceil(L/3));for(let k=0;k<n;k++)rs.push([A[0]+(Bq[0]-A[0])*k/n,A[1]+(Bq[1]-A[1])*k/n])}
+    rs.push(pts[pts.length-1]);
+    // split into cell pieces (with one point overlap)
+    let cur=null,key=null;
+    for(let i=0;i<rs.length;i++){const k=Math.floor(rs[i][0]/CELL)+','+Math.floor(rs[i][1]/CELL);
+      if(k!==key){if(cur)cur.p.push(rs[i]);key=k;let c=cells.get(k);if(!c){c={key:k,cx:(Math.floor(rs[i][0]/CELL)+.5)*CELL,cz:(Math.floor(rs[i][1]/CELL)+.5)*CELL,pieces:[],mesh:null,level:0};cells.set(k,c)}cur={p:i>0?[rs[i-1],rs[i]]:[rs[i]],w,main:w>=9};c.pieces.push(cur)}
+      else cur.p.push(rs[i])}}}
+function tileGround(x,z,yHint){const h=cast(V(x,yHint+40,z),DOWN,120);return h?h.point.y:null}
+function buildCell(c){let y0=P.pos.y;const pos=[],uv=[],idx=[],nor=[];const dp=[],du=[],di=[],dn=[];let ok=0,miss=0;
+  const disc=(x,y,z,r)=>{const o=dp.length/3;dp.push(x,y,z);dn.push(0,1,0);du.push(x/8,z/8);for(let k=0;k<=14;k++){const t=k/14*Math.PI*2,px=x+Math.cos(t)*r,pz=z+Math.sin(t)*r;dp.push(px,y,pz);dn.push(0,1,0);du.push(px/8,pz/8)}for(let k=1;k<=14;k++)di.push(o,o+k+1,o+k)};
+  for(const pc of c.pieces){const p=pc.p;if(p.length<2)continue;const hw=pc.w/2;const H=[];
+    for(let i=0;i<p.length;i++){const a=p[Math.max(0,i-1)],b=p[Math.min(p.length-1,i+1)];let dx=b[0]-a[0],dz=b[1]-a[1];const L=Math.hypot(dx,dz)||1;dx/=L;dz/=L;const nx=-dz,nz=dx;
+      let m=null;for(const s of[0,-.6,.6]){const g=tileGround(p[i][0]+nx*hw*s,p[i][1]+nz*hw*s,y0);if(g!==null&&(m===null||g<m))m=g}
+      if(m===null)miss++;else{ok++;y0=m}H.push(m)}
+    // fill gaps and smooth
+    for(let i=0;i<H.length;i++)if(H[i]===null)H[i]=H[i-1]??H.find(v=>v!==null)??null;if(H[0]===null)continue;
+    const S=H.map((v,i)=>{let s=0,n=0;for(let k=-2;k<=2;k++){const q=H[i+k];if(q!=null){s+=q;n++}}return s/n});
+    disc(p[0][0],S[0]+.13,p[0][1],hw);disc(p[p.length-1][0],S[p.length-1]+.13,p[p.length-1][1],hw);
+    let dist=0;const base=pos.length/3;
+    for(let i=0;i<p.length;i++){const a=p[Math.max(0,i-1)],b=p[Math.min(p.length-1,i+1)];let dx=b[0]-a[0],dz=b[1]-a[1];const L=Math.hypot(dx,dz)||1;const nx=-dz/L,nz=dx/L;
+      if(i>0)dist+=Math.hypot(p[i][0]-p[i-1][0],p[i][1]-p[i-1][1]);const y=S[i]+.14;
+      pos.push(p[i][0]+nx*hw,y,p[i][1]+nz*hw,p[i][0]-nx*hw,y,p[i][1]-nz*hw);nor.push(0,1,0,0,1,0);uv.push(pc.main?0:.1,dist/8,pc.main?1:.9,dist/8);
+      if(i>0){const o=base+(i-1)*2;idx.push(o,o+2,o+1,o+1,o+2,o+3)}}}
+  if(ok<miss)return false;
+  if(c.mesh){overlay.remove(c.mesh);c.mesh.geometry.dispose()}if(c.disc){overlay.remove(c.disc);c.disc.geometry.dispose()}
+  if(di.length){const g2=new THREE.BufferGeometry();g2.setAttribute('position',new THREE.Float32BufferAttribute(dp,3));g2.setAttribute('normal',new THREE.Float32BufferAttribute(dn,3));g2.setAttribute('uv',new THREE.Float32BufferAttribute(du,2));g2.setIndex(di);g2.computeBoundsTree();c.disc=new THREE.Mesh(g2,laneMat);c.disc.receiveShadow=true;overlay.add(c.disc)}
+  const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));g.setAttribute('normal',new THREE.Float32BufferAttribute(nor,3));g.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));g.setIndex(idx);g.computeBoundsTree();
+  const m=new THREE.Mesh(g,roadMat);m.receiveShadow=true;overlay.add(m);c.mesh=m;return true}
+let cellT=0;
+function updateRoads(dt){if(!P.ready||!tiles)return;prepRoads();cellT-=dt;if(cellT>0)return;cellT=.15;
+  if((tiles.loadProgress??1)<.98)return;
+  let best=null,bd=1e9;for(const c of cells.values()){const d=Math.hypot(c.cx-P.pos.x,c.cz-P.pos.z);const want=d<130?2:d<260?1:0;if(want>c.level&&d<bd){bd=d;best=[c,want]}}
+  if(best){buildCell(best[0]);best[0].level=best[1];
+    for(const c of cars){if(!c.placed||c===P.car)continue;const gy=groundAt(c.g.position.x,c.g.position.y,c.g.position.z,3);if(gy!==null){c.g.position.y=gy;c.blob.position.y=gy+.06}}
+    if(!P.car){const gy=groundAt(P.pos.x,P.pos.y,P.pos.z,1);if(gy!==null&&gy>P.pos.y)P.pos.y=gy}}}
+
+function groundAt(x,y,z,up=1.2){ray.set(V(x,y+up,z),DOWN);ray.near=0;ray.far=up+60;const t=[overlay];if(tiles)t.push(tiles.group);const h=ray.intersectObjects(t,true);return h[0]?h[0].point.y:null}
 const nrm=new THREE.Vector3();
 function hitNormal(h){nrm.copy(h.face.normal).transformDirection(h.object.matrixWorld);return nrm}
 // blocks horizontal movement (dx,dz) for a body of radius r at heights hs; returns adjusted [dx,dz] and whether blocked
@@ -187,7 +242,7 @@ function makeCar(col){const g=new THREE.Group();const bm=new THREE.Mesh(CG.body,
 ['#b8221c','#f0c419','#1d3d6e'].forEach(makeCar);
 
 // ---------- input ----------
-const keys={};let camYaw=Math.PI*.25,camPitch=.3,camDist=7,locked=false,lastLook=0;
+const keys={};let camYaw=Math.PI*.25,camPitch=.42,camDist=9,locked=false,lastLook=0;
 addEventListener('keydown',e=>{keys[e.code]=true;if(e.code==='KeyE'||e.code==='KeyF')toggleCar();if(e.code==='KeyR')respawn();if(e.code==='KeyH')$('help').style.display=$('help').style.display==='none'?'':'none';if(e.code==='Space'&&e.target===document.body)e.preventDefault()});
 addEventListener('keyup',e=>keys[e.code]=false);
 const cv=$('c');
@@ -214,7 +269,7 @@ function nearestCar(){let b=null,bd=4.5;for(const c of cars){if(!c.placed)contin
 function toggleCar(){
   if(P.car){const c=P.car;const sx=Math.cos(c.yaw),sz=-Math.sin(c.yaw);const gy=groundAt(c.g.position.x+sx*2.3,c.g.position.y,c.g.position.z+sz*2.3,2);
     P.pos.set(c.g.position.x+sx*2.3,(gy??c.g.position.y)+.05,c.g.position.z+sz*2.3);player.visible=true;pBlob.visible=true;P.car=null;$('speed').style.display='none';P.dir=c.yaw;return}
-  const c=nearestCar();if(!c)return;P.car=c;player.visible=false;pBlob.visible=false;$('speed').style.display='block';camDist=Math.max(camDist,9)}
+  const c=nearestCar();if(!c)return;P.car=c;player.visible=false;pBlob.visible=false;$('speed').style.display='block';camDist=Math.max(camDist,12)}
 // place parked cars next to the player once the ground is known
 function placeCars(){let k=0;for(const c of cars){if(c.placed)continue;const a=1.2+k*1.3,d=6+k*3;const x=P.pos.x+Math.cos(a)*d,z=P.pos.z+Math.sin(a)*d;const gy=groundAt(x,P.pos.y+3,z,3);if(gy!==null&&Math.abs(gy-P.pos.y)<2){c.g.position.set(x,gy,z);c.yaw=a;c.g.rotation.y=a;c.g.visible=true;c.blob.visible=true;c.placed=true}k++}}
 
@@ -238,6 +293,7 @@ function streetAt(x,z){if(!D)return '';let best=-1,bd=22;for(const s of segs){if
 // ---------- update ----------
 const clock=new THREE.Clock();let nameT=0,curName='',attrT=0;
 function update(dt){
+  updateRoads(dt);
   const ix=(keys.KeyD||keys.ArrowRight?1:0)-(keys.KeyA||keys.ArrowLeft?1:0)+joy.x;
   const iy=(keys.KeyW||keys.ArrowUp?1:0)-(keys.KeyS||keys.ArrowDown?1:0)-joy.y;
   const run=keys.ShiftLeft||keys.ShiftRight;
@@ -259,7 +315,7 @@ function update(dt){
     c.g.rotation.set(0,0,0);c.g.rotateY(c.yaw);c.g.rotateX(pitch);c.g.rotateZ(c.steer*c.speed*.004);
     c.blob.position.set(p.x,p.y+.06,p.z);c.blob.rotation.z=c.yaw;
     P.pos.copy(p);$('kmh').textContent=Math.abs(c.speed*3.6)|0;
-    if(performance.now()-lastLook>1500){let d=(c.yaw+Math.PI)-camYaw;d=Math.atan2(Math.sin(d),Math.cos(d));camYaw+=d*Math.min(1,dt*2.5);camPitch+=(.25-camPitch)*Math.min(1,dt)}
+    if(performance.now()-lastLook>1500){let d=(c.yaw+Math.PI)-camYaw;d=Math.atan2(Math.sin(d),Math.cos(d));camYaw+=d*Math.min(1,dt*2.5);camPitch+=(.36-camPitch)*Math.min(1,dt)}
   }else{
     const len=Math.hypot(ix,iy);let mx=0,mz=0;
     if(len>.1){const fx=-Math.sin(camYaw),fz=-Math.cos(camYaw),rx=Math.cos(camYaw),rz=-Math.sin(camYaw);mx=(fx*iy+rx*ix)/Math.max(1,len);mz=(fz*iy+rz*ix)/Math.max(1,len);
@@ -293,10 +349,10 @@ function update(dt){
 }
 addEventListener('resize',()=>{renderer.setSize(innerWidth,innerHeight);camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();if(tiles)tiles.setResolutionFromRenderer(camera,renderer)});
 function loop(){requestAnimationFrame(loop);const dt=Math.min(.05,clock.getDelta());update(dt);camera.updateMatrixWorld();if(tiles)tiles.update();renderer.render(scene,camera)}
-$('go').addEventListener('click',()=>{const k=$('key').value.trim();if(k.length<20){$('msg').textContent='Incolla il tuo token Cesium ion (inizia con "eyJ").';return}
+$('go').addEventListener('click',()=>{const k=$('key').value.trim();if(k.length<20&&k!=='test-ground'){$('msg').textContent='Incolla il tuo token Cesium ion (inizia con "eyJ").';return}
   try{localStorage.setItem(KEY,k)}catch(e){}
   $('intro').style.display='none';$('hud').style.display='block';$('load').textContent='Controllo la chiave con Google…';
-  checkKey(k).then(ok=>{if(ok){$('load').textContent='Carico il 3D del quartiere…';startTiles(k)}});clock.getDelta();loop();
+  (k==='test-ground'?Promise.resolve(true):checkKey(k)).then(ok=>{if(ok){$('load').textContent='Carico il 3D del quartiere…';startTiles(k)}});clock.getDelta();loop();
   if(!isTouch){try{const r=cv.requestPointerLock();r&&r.catch&&r.catch(()=>{})}catch(e){}}});
 $('key').addEventListener('keydown',e=>{if(e.key==='Enter')$('go').click()});
 window.__g={P,cars,get tiles(){return tiles}};
