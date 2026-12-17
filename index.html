@@ -46,10 +46,10 @@ small.n{display:block;font-size:12px;color:#ffd9b8;margin-top:12px}
 <div id="intro"><div class="card">
 <h1>IGEA<br>CITTÀ APERTA</h1>
 <p>Il quartiere Igea com'è davvero: palazzi, colline e alberi dal 3D fotorealistico di Google, con personaggio e auto.</p>
-<div id="keyrow"><input id="key" type="password" autocomplete="off" placeholder="Chiave API Google (Map Tiles)" aria-label="Chiave API Google"><button id="go">Gioca</button></div>
+<div id="keyrow"><input id="key" type="password" autocomplete="off" placeholder="Token Cesium ion (inizia con eyJ…)" aria-label="Token Cesium ion"><button id="go">Gioca</button></div>
 <div id="msg"></div>
 <div class="keys"><b>WASD</b> muoviti · <b>Shift</b> corri · <b>Spazio</b> salta / freno · <b>E</b> sali/scendi dall'auto · <b>mouse</b> visuale · <b>rotella</b> zoom</div>
-<small class="n">La chiave resta solo in questo browser. Ogni avvio del gioco usa 1 richiesta della tua quota Google.</small>
+<small class="n">Gratis con un account Cesium ion Community: crea l'account su cesium.com/ion, aggiungi “Google Photorealistic 3D Tiles” dall'Asset Depot e incolla qui il Default Token. Il token resta solo in questo browser; ogni avvio usa 1 delle 1.000 sessioni gratuite al mese. Funziona anche una chiave Google (AIza…).</small>
 </div></div>
 <div id="hud">
 <div id="street"></div>
@@ -58,7 +58,7 @@ small.n{display:block;font-size:12px;color:#ffd9b8;margin-top:12px}
 <div id="tip"></div>
 <div id="load">Carico il 3D del quartiere…</div>
 <div id="help"><b>WASD</b> muoviti, <b>Shift</b> corri<br><b>Spazio</b> salta / freno a mano<br><b>E</b> sali o scendi dall'auto<br><b>Mouse</b> visuale, <b>rotella</b> zoom<br><b>R</b> torna in Via Igea · <b>H</b> nascondi aiuto</div>
-<div id="attr"><strong>Google</strong><span id="attrT"></span></div>
+<div id="attr"><strong>Google</strong><span id="attrT"></span> · Cesium ion</div>
 <div id="touch"><div id="joy"><div id="knob"></div></div><div class="tb" id="bCar">AUTO</div><div class="tb" id="bJump">SALTA</div><div class="tb" id="bRun">CORRI</div></div>
 </div>
 <script type="importmap">{"imports":{
@@ -74,7 +74,7 @@ import {DRACOLoader} from 'three/addons/loaders/DRACOLoader.js';
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
 import {TilesRenderer} from '3d-tiles-renderer/three';
 import {ReorientationPlugin,TileCompressionPlugin,TilesFadePlugin,GLTFExtensionsPlugin,UnloadTilesPlugin} from '3dtr/index.three-plugins.js';
-import {GoogleCloudAuthPlugin} from '3dtr/index.core-plugins.js';
+import {GoogleCloudAuthPlugin,CesiumIonAuthPlugin} from '3dtr/index.core-plugins.js';
 import {computeBoundsTree,disposeBoundsTree,acceleratedRaycast} from 'three-mesh-bvh';
 {
 THREE.BufferGeometry.prototype.computeBoundsTree=computeBoundsTree;THREE.BufferGeometry.prototype.disposeBoundsTree=disposeBoundsTree;THREE.Mesh.prototype.raycast=acceleratedRaycast;
@@ -82,7 +82,7 @@ const $=id=>document.getElementById(id);
 const isTouch=matchMedia('(pointer:coarse)').matches||'ontouchstart' in window;
 if(isTouch)document.body.classList.add('touch');
 const LAT0=41.9346,LON0=12.4417;
-const KEY='igeaGoogleKey';
+const KEY='igea3dToken';
 let saved='';try{saved=localStorage.getItem(KEY)||''}catch(e){}
 $('key').value=saved;
 if(new URLSearchParams(location.search).has('reset')){try{localStorage.removeItem(KEY)}catch(e){}$('key').value=''}
@@ -111,9 +111,10 @@ function blob(s){const m=new THREE.Mesh(new THREE.PlaneGeometry(s,s),new THREE.M
 const world=new THREE.Group();world.rotation.y=Math.PI;scene.add(world);
 let tiles=null,loadErr=false;
 function showErr(t){$('load').style.display='block';$('load').style.maxWidth='88vw';$('load').style.whiteSpace='normal';$('load').innerHTML='';const p=document.createElement('div');p.textContent=t;$('load').append(p);
-  const a=document.createElement('a');a.href='?reset';a.textContent='Inserisci di nuovo la chiave';a.style.cssText='color:#ffd28a;display:inline-block;margin-top:8px;pointer-events:auto';$('load').append(a);$('hud').style.pointerEvents='auto'}
-async function checkKey(k){let r,body='';
-  try{r=await fetch('https://tile.googleapis.com/v1/3dtiles/root.json?key='+encodeURIComponent(k));if(r.ok)return true;body=await r.text()}catch(e){showErr('Non riesco a contattare Google ('+e.message+'). Controlla la connessione o eventuali blocchi del browser.');return false}
+  const a=document.createElement('a');a.href='?reset';a.textContent='Inserisci di nuovo il token';a.style.cssText='color:#ffd28a;display:inline-block;margin-top:8px;pointer-events:auto';$('load').append(a);$('hud').style.pointerEvents='auto'}
+async function checkKey(k){let r,body='';const ion=!/^AIza/.test(k);
+  try{r=await fetch(ion?'https://api.cesium.com/v1/assets/2275207/endpoint?access_token='+encodeURIComponent(k):'https://tile.googleapis.com/v1/3dtiles/root.json?key='+encodeURIComponent(k));if(r.ok)return true;body=await r.text()}catch(e){showErr('Non riesco a contattare il servizio 3D ('+e.message+'). Controlla la connessione o eventuali blocchi del browser.');return false}
+  if(ion){showErr(r.status===401?'Cesium ion non accetta il token: ricopia per intero il Default Token dalla pagina Access Tokens.':r.status===404?'Manca l\'asset: in Cesium ion apri Asset Depot, cerca “Google Photorealistic 3D Tiles” e premi “Add to my assets”, poi riprova.':'Cesium ion ha risposto con errore '+r.status+': '+body.slice(0,300));return false}
   let msg=body;try{const j=JSON.parse(body);msg=(j.error&&(j.error.message||j.error.status))||body;var reason=JSON.stringify(j.error?.details||'')}catch(e){}
   let hint='';
   if(/billing/i.test(body))hint='Il progetto Google non ha la fatturazione attiva: collega un account di fatturazione al progetto.';
@@ -124,7 +125,8 @@ async function checkKey(k){let r,body='';
   showErr('Google ha risposto con errore '+r.status+'. '+(hint||'')+' Dettaglio: '+String(msg).slice(0,300));return false}
 function startTiles(key){
   tiles=new TilesRenderer();
-  tiles.registerPlugin(new GoogleCloudAuthPlugin({apiToken:key,autoRefreshToken:true}));
+  if(/^AIza/.test(key))tiles.registerPlugin(new GoogleCloudAuthPlugin({apiToken:key,autoRefreshToken:true}));
+  else tiles.registerPlugin(new CesiumIonAuthPlugin({apiToken:key,assetId:'2275207',autoRefreshToken:true}));
   const draco=new DRACOLoader().setDecoderPath('https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/libs/draco/gltf/');
   tiles.registerPlugin(new GLTFExtensionsPlugin({dracoLoader:draco}));
   tiles.registerPlugin(new TileCompressionPlugin());
@@ -291,7 +293,7 @@ function update(dt){
 }
 addEventListener('resize',()=>{renderer.setSize(innerWidth,innerHeight);camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();if(tiles)tiles.setResolutionFromRenderer(camera,renderer)});
 function loop(){requestAnimationFrame(loop);const dt=Math.min(.05,clock.getDelta());update(dt);camera.updateMatrixWorld();if(tiles)tiles.update();renderer.render(scene,camera)}
-$('go').addEventListener('click',()=>{const k=$('key').value.trim();if(k.length<20){$('msg').textContent='Inserisci la tua chiave API Google (inizia di solito con "AIza").';return}
+$('go').addEventListener('click',()=>{const k=$('key').value.trim();if(k.length<20){$('msg').textContent='Incolla il tuo token Cesium ion (inizia con "eyJ").';return}
   try{localStorage.setItem(KEY,k)}catch(e){}
   $('intro').style.display='none';$('hud').style.display='block';$('load').textContent='Controllo la chiave con Google…';
   checkKey(k).then(ok=>{if(ok){$('load').textContent='Carico il 3D del quartiere…';startTiles(k)}});clock.getDelta();loop();
